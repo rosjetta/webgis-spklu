@@ -136,7 +136,7 @@ const km = (a, b, c, d) => {
   return 12742 * Math.asin(Math.sqrt(h));
 };
 
-Promise.all(['data/spklu_final.geojson', 'data/buffer_wgs84.geojson'].map(u =>
+Promise.all(['spklu_final.geojson', 'buffer_wgs84.geojson'].map(u =>
   fetch(u).then(r => { if (!r.ok) throw new Error(u); return r.json(); })
 )).then(([pts, buf]) => {
   bufferLayer = L.geoJSON(buf, {style: {color: '#1f6f78', weight: 1, fillColor: '#1f6f78', fillOpacity: 0.15}, interactive: false}).addTo(map);
