@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Peta SPKLU Indonesia</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css">
+<style>
+:root{--ink:#17252a;--teal:#1f6f78;--line:#d3dfe1;--bg:#f4f8f8}
+*{box-sizing:border-box}
+body{margin:0;display:flex;height:100vh;font:15px/1.5 "Segoe UI",system-ui,sans-serif;color:var(--ink)}
+#panel{width:330px;padding:16px;overflow:auto;background:var(--bg);border-right:1px solid var(--line)}
+#map{flex:1;min-height:200px}
+h1{font-size:21px;margin:0 0 4px}
+.sub{margin:0 0 8px;color:#4a6064;font-size:13px}
+label{display:block;margin:12px 0 4px;font-weight:600;font-size:13px}
+input[type=search],select{width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;font:inherit;background:#fff}
+.chk{display:flex;gap:8px;align-items:center;font-weight:400;margin:8px 0;font-size:14px}
+button{width:100%;margin-top:10px;padding:9px;border:0;border-radius:6px;background:var(--teal);color:#fff;font:inherit;font-weight:600;cursor:pointer}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #f0a500;outline-offset:2px}
+#count{margin:14px 0 4px;font-weight:700}
+#info{min-height:22px;font-size:13px;color:#4a6064}
+.legend div{display:flex;align-items:center;gap:8px;font-size:13px;margin:3px 0}
+.dot{width:12px;height:12px;border-radius:50%;display:inline-block}
+.row{display:flex;justify-content:space-between;font-size:13px;margin-top:6px}
+.bar{height:6px;background:#e1eaeb;border-radius:3px}
+.bar i{display:block;height:100%;border-radius:3px}
+.foot{margin-top:16px;font-size:12px;color:#5d7378}
+@media(max-width:700px){body{flex-direction:column-reverse}#panel{width:100%;height:46%;border-right:0;border-top:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<aside id="panel">
+  <h1>Peta SPKLU Indonesia</h1>
+  <p class="sub">Lingkaran biru muda menunjukkan area dalam radius 10 km dari SPKLU. Wilayah tanpa warna berarti lebih jauh dari itu.</p>
+
+  <label for="q">Cari nama stasiun atau kota</label>
+  <input id="q" type="search" placeholder="Contoh: Padang">
+
+  <label for="op">Operator</label>
+  <select id="op"><option value="">Semua operator</option></select>
+
+  <label for="pr">Provinsi</label>
+  <select id="pr"><option value="">Semua provinsi</option></select>
+
+  <label for="tr">Tingkat daya</label>
+  <select id="tr"><option value="">Semua tingkat daya</option></select>
+
+  <label class="chk"><input type="checkbox" id="bf" checked> Tampilkan buffer 10 km</label>
+  <label class="chk"><input type="checkbox" id="ht"> Tampilkan peta kepadatan (heatmap)</label>
+
+  <button id="near" type="button">Cari SPKLU terdekat dari lokasi saya</button>
+
+  <div id="count">Memuat data...</div>
+  <div id="info"></div>
+
+  <button id="dl" type="button">Unduh hasil filter (CSV)</button>
+
+  <label>Ringkasan per operator (sesuai filter)</label>
+  <div id="stats"></div>
+
+  <p class="sub" style="margin-top:14px">Klik titik kosong mana pun di peta untuk mengecek jarak lurus ke SPKLU terdekat dan apakah masih dalam jangkauan 10 km.</p>
+
+  <label>Legenda</label>
+  <div class="legend" id="legend"></div>
+
+  <p class="foot">Data: Wiputra (2026), Mendeley Data, doi:10.17632/z2bvd5r574.1. Peta dasar &copy; OpenStreetMap contributors.</p>
+</aside>
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+<script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
+<script>
+const COLORS = {
+  'PLN': '#c0392b',
+  'Independent CPO': '#2e8b57',
+  'Automaker / dealership': '#6a4c93',
+  'Other / unknown': '#b8a24a'
+};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const v = x => (x == null || x === '') ? '-' : esc(x);
+
+const map = L.map('map').setView([-2.5, 118], 5);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'
+}).addTo(map);
+const cluster = L.markerClusterGroup({chunkedLoading: true, maxClusterRadius: 45}).addTo(map);
+let bufferLayer, heat = null, items = [], shown = [];
+
+function popup(p) {
+  return '<b>' + v(p.location_name) + '</b><br>' + v(p.address) + '<br>' +
+    v(p.regency_city_clean) + ', ' + v(p.province_name) +
+    '<hr style="border:0;border-top:1px solid #ddd">' +
+    'Operator: ' + v(p.provider_type) + (p.operator_brand ? ' (' + v(p.operator_brand) + ')' : '') + '<br>' +
+    'Jenis lokasi: ' + v(p.location_type) + '<br>' +
+    'Daya: ' + v(p.station_power_kW) + ' kW (' + v(p.station_power_tier) + ')<br>' +
+    'Charger: ' + v(p.total_chargers) + ', konektor: ' + v(p.total_connectors);
+}
+
+function fillSelect(id, values) {
+  [...new Set(values.filter(Boolean))].sort().forEach(x => {
+    const o = document.createElement('option');
+    o.value = x; o.textContent = x;
+    $(id).appendChild(o);
+  });
+}
+
+function render(fit) {
+  const q = $('q').value.trim().toLowerCase(), op = $('op').value, pr = $('pr').value, tr = $('tr').value;
+  shown = items.filter(i =>
+    (!q || i.text.includes(q)) &&
+    (!op || i.p.provider_type === op) &&
+    (!pr || i.p.province_name === pr) &&
+    (!tr || i.p.station_power_tier === tr));
+  cluster.clearLayers();
+  cluster.addLayers(shown.map(i => i.m));
+  if (heat) { map.removeLayer(heat); heat = null; }
+  if ($('ht').checked) {
+    heat = L.heatLayer(shown.map(i => [i.lat, i.lng, 0.6]), {radius: 18, blur: 16}).addTo(map);
+    map.removeLayer(cluster);
+  } else {
+    map.addLayer(cluster);
+  }
+  $('count').textContent = shown.length.toLocaleString('id-ID') + ' dari ' + items.length.toLocaleString('id-ID') + ' stasiun';
+  updateStats();
+  if (fit && shown.length) map.fitBounds(L.latLngBounds(shown.map(i => [i.lat, i.lng])).pad(0.1));
+}
+
+const km = (a, b, c, d) => {
+  const r = Math.PI / 180, x = (c - a) * r, y = (d - b) * r;
+  const h = Math.sin(x / 2) ** 2 + Math.cos(a * r) * Math.cos(c * r) * Math.sin(y / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(h));
+};
+
+Promise.all(['data/spklu_final.geojson', 'data/buffer_wgs84.geojson'].map(u =>
+  fetch(u).then(r => { if (!r.ok) throw new Error(u); return r.json(); })
+)).then(([pts, buf]) => {
+  bufferLayer = L.geoJSON(buf, {style: {color: '#1f6f78', weight: 1, fillColor: '#1f6f78', fillOpacity: 0.15}, interactive: false}).addTo(map);
+  bufferLayer.bringToBack();
+
+  items = pts.features.map(f => {
+    const p = f.properties, lng = f.geometry.coordinates[0], lat = f.geometry.coordinates[1];
+    const m = L.circleMarker([lat, lng], {bubblingMouseEvents: false, radius: 6, color: '#fff', weight: 1, fillColor: COLORS[p.provider_type] || '#888', fillOpacity: 0.9}).bindPopup(popup(p));
+    return {p, lat, lng, m, text: [p.location_name, p.address, p.regency_city_clean].join(' ').toLowerCase()};
+  });
+
+  fillSelect('op', Object.keys(COLORS));
+  fillSelect('pr', items.map(i => i.p.province_name));
+  fillSelect('tr', items.map(i => i.p.station_power_tier));
+  render(false);
+}).catch(() => {
+  $('count').textContent = 'Data tidak terbaca.';
+  $('info').textContent = 'Buka halaman ini lewat Live Server (klik kanan index.html, Open with Live Server), bukan dengan klik dua kali. Pastikan folder data berisi spklu_final.geojson dan buffer_10km.geojson.';
+});
+
+['q', 'op', 'pr', 'tr'].forEach(id => $(id).addEventListener('input', () => render(true)));
+$('ht').addEventListener('change', () => render(false));
+$('bf').addEventListener('change', () => {
+  if (!bufferLayer) return;
+  if ($('bf').checked) { bufferLayer.addTo(map); bufferLayer.bringToBack(); } else { map.removeLayer(bufferLayer); }
+});
+
+$('near').addEventListener('click', () => {
+  if (!navigator.geolocation || !shown.length) { $('info').textContent = 'Lokasi tidak tersedia.'; return; }
+  navigator.geolocation.getCurrentPosition(pos => {
+    const a = pos.coords.latitude, b = pos.coords.longitude;
+    let best = null, bd = Infinity;
+    shown.forEach(i => { const d = km(a, b, i.lat, i.lng); if (d < bd) { bd = d; best = i; } });
+    $('ht').checked = false; render(false);
+    cluster.zoomToShowLayer(best.m, () => best.m.openPopup());
+    $('info').textContent = 'Terdekat: ' + best.p.location_name + ' (' + bd.toFixed(1) + ' km)';
+  }, () => { $('info').textContent = 'Izin lokasi ditolak atau lokasi tidak bisa diakses.'; });
+});
+
+function updateStats() {
+  const n = {};
+  shown.forEach(i => { n[i.p.provider_type] = (n[i.p.provider_type] || 0) + 1; });
+  const max = Math.max(1, ...Object.values(n));
+  $('stats').innerHTML = Object.keys(COLORS).map(k =>
+    '<div class="row"><span>' + esc(k) + '</span><b>' + (n[k] || 0) + '</b></div>' +
+    '<div class="bar"><i style="width:' + ((n[k] || 0) / max * 100) + '%;background:' + COLORS[k] + '"></i></div>'
+  ).join('');
+}
+
+$('dl').addEventListener('click', () => {
+  const cols = ['location_name','address','provider_type','operator_brand','location_type','province_name','regency_city_clean','station_power_kW','station_power_tier','total_chargers','total_connectors'];
+  const q = x => '"' + String(x == null ? '' : x).replace(/"/g, '""') + '"';
+  const rows = [cols.join(',')].concat(shown.map(i => cols.map(c => q(i.p[c])).join(',')));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff' + rows.join('\n')], {type: 'text/csv'}));
+  a.download = 'spklu_hasil_filter.csv';
+  a.click();
+});
+
+let probe = null;
+map.on('click', e => {
+  if (!items.length) return;
+  let best = null, bd = Infinity;
+  items.forEach(i => { const d = km(e.latlng.lat, e.latlng.lng, i.lat, i.lng); if (d < bd) { bd = d; best = i; } });
+  if (probe) map.removeLayer(probe);
+  const ok = bd <= 10;
+  const pin = L.marker(e.latlng).bindPopup(
+    'Jarak lurus ke SPKLU terdekat: <b>' + bd.toFixed(1) + ' km</b><br>' + esc(best.p.location_name) + '<br>' +
+    (ok ? 'Di dalam jangkauan 10 km' : 'Di luar jangkauan 10 km'));
+  const line = L.polyline([e.latlng, [best.lat, best.lng]], {color: ok ? '#2e8b57' : '#c0392b', dashArray: '6 6', weight: 2});
+  probe = L.layerGroup([line, pin]).addTo(map);
+  pin.openPopup();
+});
+
+Object.entries(COLORS).forEach(([k, c]) => {
+  const d = document.createElement('div');
+  d.innerHTML = '<span class="dot" style="background:' + c + '"></span>' + esc(k);
+  $('legend').appendChild(d);
+});
+</script>
+</body>
+</html>
